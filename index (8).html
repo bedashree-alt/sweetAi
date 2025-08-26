@@ -1,0 +1,292 @@
+<!--
+SweetieTutor - Single-file static HTML + Vercel Serverless API
+Files included in this single document:
+
+1) index.html        -> Static frontend (chat UI, sweet tone, mini-test, subjects)
+2) api/ai.js         -> Vercel Serverless function (Node.js) that proxies to OpenAI
+3) README.md         -> Deployment instructions (GitHub + Vercel)
+
+USAGE:
+- Put index.html at the repo root (or /public) and api/ai.js in /api on Vercel (e.g., in project root "api/ai.js").
+- Set environment variable OPENAI_API_KEY in Vercel dashboard.
+- Deploy to Vercel (automatic from GitHub or via `vercel` CLI).
+
+Security note: never put OPENAI_API_KEY inside client-side files. Use the serverless function as shown.
+--><!-- ===================== index.html ===================== --><!doctype html>
+
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>SweetieTutor — Friendly AI Tutor</title>
+  <style>
+    :root{--bg:#fff6fb;--card:#fff;--accent:#ff6fb5;--muted:#6b6b6b}
+    *{box-sizing:border-box;font-family:Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial}
+    body{margin:0;background:linear-gradient(180deg,var(--bg),#fff);padding:18px}
+    .wrap{max-width:900px;margin:12px auto}
+    header{display:flex;align-items:center;gap:12px}
+    h1{margin:0;color:var(--accent)}
+    .card{background:var(--card);border-radius:14px;padding:14px;box-shadow:0 6px 20px rgba(0,0,0,0.06);}
+    .controls{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+    select,input,button,textarea{padding:10px;border-radius:10px;border:1px solid #eee}
+    .chat{height:420px;overflow:auto;padding:12px;border-radius:12px;background:#fff;margin-top:8px}
+    .msg{max-width:78%;padding:10px;margin:8px;border-radius:12px}
+    .ai{background:linear-gradient(90deg,#fff0f6,#fff7fb);border-left:4px solid var(--accent);color:#222}
+    .user{background:#fff6f9;margin-left:auto;color:#222}
+    .footer{display:flex;gap:8px;margin-top:10px}
+    .small{font-size:13px;color:var(--muted)}
+    .stars{font-weight:700;color:gold}
+    .subject-pill{padding:6px 10px;border-radius:999px;background:#fff6fa;border:1px solid #ffe6f2}
+    .test-box{margin-top:8px;padding:10px;background:#fff9fb;border-radius:10px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>✨ SweetieTutor</h1>
+      <div class="small">A friendly AI buddy for shy kids & top performers with doubts</div>
+    </header><div class="card">
+  <div style="display:flex;gap:12px;align-items:center;justify-content:space-between">
+    <div style="display:flex;gap:8px;align-items:center">
+      <div class="subject-pill" id="subjectLabel">Subject: <strong id="subjectName">Math</strong></div>
+      <select id="subjectSelect">
+        <option>Math</option>
+        <option>Science</option>
+        <option>English</option>
+        <option>Social Studies</option>
+      </select>
+
+      <select id="modeSelect">
+        <option value="silent">Silent Child Mode (AI leads)</option>
+        <option value="active">Active Child Mode (Kid leads)</option>
+      </select>
+    </div>
+
+    <div style="display:flex;gap:10px;align-items:center">
+      <div class="small">Stars: <span id="stars" class="stars">0</span></div>
+      <button id="askBtn">Ask Sweet Question</button>
+      <button id="testBtn">Start Mini Test</button>
+    </div>
+  </div>
+
+  <div class="chat" id="chat"></div>
+
+  <div class="footer">
+    <input id="input" placeholder="Say hi, ask a doubt or answer..." style="flex:1" />
+    <button id="sendBtn">Send</button>
+    <button id="resetBtn">Reset</button>
+  </div>
+
+  <div class="small" style="margin-top:8px">Tone: <em>sweet, encouraging, never scolding</em></div>
+
+  <div class="test-box" id="testBox" style="display:none"></div>
+</div>
+
+<div style="text-align:center;margin-top:10px" class="small">Deploy: push to GitHub → Connect repo in Vercel → Set <code>OPENAI_API_KEY</code> env → Deploy</div>
+
+  </div>  <script>
+    // Minimal client logic
+    const chat = document.getElementById('chat');
+    const inputEl = document.getElementById('input');
+    const sendBtn = document.getElementById('sendBtn');
+    const askBtn = document.getElementById('askBtn');
+    const testBtn = document.getElementById('testBtn');
+    const resetBtn = document.getElementById('resetBtn');
+    const subjectSelect = document.getElementById('subjectSelect');
+    const subjectName = document.getElementById('subjectName');
+    const modeSelect = document.getElementById('modeSelect');
+    const starsEl = document.getElementById('stars');
+    const testBox = document.getElementById('testBox');
+
+    let stars = 0;
+    let currentQA = null;
+    let isTesting = false;
+    let testQuestions = [];
+    let testIdx = 0;
+    let testScore = 0;
+
+    function appendMsg(text, who='ai'){
+      const d = document.createElement('div');
+      d.className = 'msg ' + (who==='ai' ? 'ai' : 'user');
+      d.innerText = text;
+      chat.appendChild(d);
+      chat.scrollTop = chat.scrollHeight;
+    }
+
+    function normalize(s){return String(s||'').trim().toLowerCase();}
+
+    async function callApi(payload){
+      // POST to serverless function /api/ai
+      try{
+        const r = await fetch('/api/ai', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+        const j = await r.json();
+        return j;
+      }catch(e){
+        console.error(e);appendMsg('Oops, server error. Make sure API is deployed and OPENAI_API_KEY is set.','ai');
+      }
+    }
+
+    sendBtn.addEventListener('click', async ()=>{
+      const text = inputEl.value.trim();
+      if(!text) return;
+      appendMsg(text,'user');
+      inputEl.value='';
+
+      // If testing, submit answer
+      if(isTesting){
+        const payload = {type:'test_answer', subject:subjectSelect.value, questionIdx:testIdx, answer:text};
+        const res = await callApi(payload);
+        if(res){
+          appendMsg(res.reply,'ai');
+          if(res.correct) { stars++; starsEl.innerText = stars; testScore++; }
+          testIdx++;
+          if(testIdx < testQuestions.length){
+            appendMsg('Next: ' + testQuestions[testIdx],'ai');
+          } else {
+            appendMsg(`Test over, cutie! Score: ${testScore} / ${testQuestions.length}`,'ai');
+            isTesting=false; testBox.style.display='none';
+          }
+        }
+        return;
+      }
+
+      // If we asked a question and waiting for answer
+      if(currentQA){
+        const payload = {type:'answer_check', subject:subjectSelect.value, question:currentQA.question, expected:currentQA.answer, answer:text};
+        const res = await callApi(payload);
+        if(res){ appendMsg(res.reply,'ai'); if(res.correct){ stars++; starsEl.innerText = stars; currentQA=null; } }
+        return;
+      }
+
+      // General chat / doubt handling
+      const payload = {type:'chat', subject:subjectSelect.value, mode:modeSelect.value, message:text};
+      const res = await callApi(payload);
+      if(res){
+        appendMsg(res.reply,'ai');
+        if(res.followup){
+          currentQA = res.followup;
+        }
+      }
+    });
+
+    askBtn.addEventListener('click', async ()=>{
+      appendMsg('Asking a sweet question...','ai');
+      const payload = {type:'ask_question', subject:subjectSelect.value};
+      const res = await callApi(payload);
+      if(res){ appendMsg(res.reply,'ai'); if(res.followup){ currentQA=res.followup; } }
+    });
+
+    testBtn.addEventListener('click', async ()=>{
+      const res = await callApi({type:'start_test', subject:subjectSelect.value});
+      if(res){
+        testQuestions = res.questions; testIdx=0; testScore=0; isTesting=true; testBox.style.display='block';
+        appendMsg('Test started! ' + testQuestions[0],'ai');
+      }
+    });
+
+    resetBtn.addEventListener('click', ()=>{ chat.innerHTML=''; stars=0; starsEl.innerText='0'; currentQA=null; isTesting=false; testBox.style.display='none'; appendMsg('Hi sweetie, how are you? 🌸','ai'); });
+
+    subjectSelect.addEventListener('change', ()=>{ subjectName.innerText = subjectSelect.value; });
+
+    // greet
+    appendMsg('Hi sweetie, how are you? 🌸','ai');
+  </script><!-- ===================== api/ai.js (Vercel Serverless) ===================== --><!--
+Place the following file at /api/ai.js in the same repo (Vercel will route POST /api/ai to it).
+Require Node 18+.
+Set environment variable OPENAI_API_KEY in Vercel project settings.
+--><script type="text/plain" id="api-ai-js">// api/ai.js (Node.js serverless for Vercel)
+
+const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
+const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-4o-mini';
+
+export default async function handler(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({error:'Method not allowed'});
+  if (!OPENAI_API_KEY) return res.status(500).json({error:'Server: OPENAI_API_KEY not configured'});
+
+  const body = req.body || {};
+  const { type, subject='Math', mode='silent', message='', question='', expected='', answer='', questionIdx } = body;
+
+  // Helper: system prompt to enforce sweet kid-friendly tone and full answers
+  const systemPrompt = `You are SweetieTutor, a friendly, encouraging AI tutor for children.
+  Always speak sweetly and positively (use words like "sweetie", "cutie", "good job").
+  If asked a question, answer clearly and fully in short steps and give a small example when possible.
+  If grading a child's short answer, do not scold; if correct, praise and add a short explanation; if incorrect, give a gentle hint and the correct answer optionally after one try.
+  For mini-tests, treat question bank as simple factual Q/A and return JSON metadata about correctness when asked.
+  Keep replies short (1-4 sentences) for UI, but include explanation field if needed.`;
+
+  // Simple server-side question banks (mirror of frontend expectations)
+  const BANK = {
+    Math:[{q:'12 ÷ 4 = ?', a:'3', expl:'12 chocolates divided by 4 friends => 3 each.'},{q:'7 + 5 = ?', a:'12', expl:'Add 7 and 5.'},{q:'Square of 5?', a:'25', expl:'5 × 5 = 25.'}],
+    Science:[{q:'Plants make food by?', a:'photosynthesis', expl:'Sunlight + CO2 + water → food (photosynthesis).'}, {q:'Water boils at (°C)?', a:'100', expl:'At 1 atm water boils at 100°C.'}],
+    English:[{q:`Past tense of 'go'?`, a:'went', expl:"Go (present) → went (past)."}],
+    'Social Studies':[{q:'Who wrote the constitution of India (chief architect)?', a:'dr b r ambedkar', expl:'Dr. B. R. Ambedkar is known as the chief architect.'}]
+  };
+
+  function norm(s){return String(s||'').trim().toLowerCase();}
+
+  // Handle types
+  if(type==='ask_question'){
+    const list = BANK[subject] || BANK['Math'];
+    const q = list[Math.floor(Math.random()*list.length)];
+    const reply = `Aww sweetie! Let's try: ${q.q}`;
+    return res.json({reply, followup:{question:q.q,answer:q.a}});
+  }
+
+  if(type==='answer_check'){
+    const correct = norm(expected) === norm(answer);
+    if(correct){
+      const reply = `Yay sweetie! Correct 🌟\n${question} → ${expected}`;
+      return res.json({reply, correct:true});
+    }else{
+      const reply = `Almost there, cutie! Hint: ${question} -> think like this: ${expected}`;
+      return res.json({reply, correct:false});
+    }
+  }
+
+  if(type==='start_test'){
+    const list = BANK[subject] || BANK['Math'];
+    const qs = list.map(x=>x.q);
+    return res.json({questions:qs});
+  }
+
+  if(type==='test_answer'){
+    const list = BANK[subject] || BANK['Math'];
+    const q = list[questionIdx];
+    const correct = norm(String(q.a)) === norm(answer);
+    const reply = correct ? `Sweetie that’s correct! 🌟 (${q.q} → ${q.a})` : `Good try! (${q.q}) Right answer is “${q.a}”. ${q.expl}`;
+    return res.json({reply, correct});
+  }
+
+  // default: pass through to OpenAI for free-form questions/doubts
+  // We construct a short chat completion request with system prompt above
+  try{
+    const chatReq = {
+      model: OPENAI_MODEL,
+      messages:[
+        {role:'system',content:systemPrompt},
+        {role:'user',content:`Subject: ${subject}\nMode: ${mode}\nMessage: ${message}`}]
+    };
+
+    const openaiRes = await fetch('https://api.openai.com/v1/chat/completions',{
+      method:'POST',headers:{'Content-Type':'application/json','Authorization':`Bearer ${OPENAI_API_KEY}`},body:JSON.stringify(chatReq)
+    });
+    const j = await openaiRes.json();
+    const text = j?.choices?.[0]?.message?.content || 'Sorry cutie, I could not answer right now.';
+    return res.json({reply:text});
+  }catch(e){
+    console.error(e);return res.status(500).json({error:'Upstream error'});
+  }
+}
+</script><!-- ===================== README (brief) ===================== --><!--
+README
+======
+1) Put `index.html` in repo root (or /public). Create `api/ai.js` file (copy serverless code and place in /api/ai.js).
+2) Create a GitHub repo and push project.
+3) In Vercel, import the GitHub repo. In Project Settings -> Environment Variables add OPENAI_API_KEY (value = your OpenAI API key). Optionally set OPENAI_MODEL.
+4) Deploy. The static page will call /api/ai which runs server-side and safely uses the API key.
+
+Notes:
+- The simple BANK in serverless function covers core Q/A and mini-tests offline. For open-ended or subject-varied questions we forward to OpenAI (so the AI can answer any question).
+- If you want everything offline (no OpenAI), expand the BANK with more Q/A pairs.
+- Want Hindi or bilingual responses? Set the `systemPrompt` in api/ai.js to prefer Hindi or bilingual replies.
+-->
